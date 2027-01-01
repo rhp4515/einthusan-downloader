@@ -534,6 +534,28 @@ class TestLookupTmdbCandidate:
             lookup_tmdb_candidate(CFG, 111)
 
 
+class TestStagingProbeIsSafeUnderConcurrency:
+    def test_parallel_downloads_do_not_trip_over_each_others_write_probe(self, tmp_path):
+        import threading
+        errors = []
+        start = threading.Barrier(8)
+
+        def check():
+            start.wait()
+            try:
+                for _ in range(25):
+                    importer._verify_staging_dir_writable({"staging_host": str(tmp_path)}, on_log=None)
+            except Exception as exc:  # noqa: BLE001 - the test reports whatever escapes
+                errors.append(exc)
+
+        threads = [threading.Thread(target=check) for _ in range(8)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+
+        assert errors == []
+        assert list(tmp_path.iterdir()) == []  # every probe file cleaned up
+
+
 class TestImportVerification(_ImportHarness):
     """The import must be judged by whether Radarr's movie file CHANGED, not by
     hasFile — on a re-download the old file already makes hasFile true."""

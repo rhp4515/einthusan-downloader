@@ -1,4 +1,5 @@
 import sys
+import threading
 import time
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -152,3 +153,76 @@ class TestRunDownload:
 
         with pytest.raises(importer.DownloadCancelled):
             cb(10, 100)
+
+
+class TestDownloadPool:
+    @pytest.fixture(autouse=True)
+    def _fresh_pool(self):
+        # The pool is built lazily from the environment and cached; reset it so
+        # each test sees its own DOWNLOAD_WORKERS, and don't leak threads.
+        worker._download_pool.cache_clear()
+        yield
+        if worker._download_pool.cache_info().currsize:
+            worker._download_pool().shutdown(wait=True)
+        worker._download_pool.cache_clear()
+
+    def _ready_job(self, store):
+        job = store.create("https://einthusan.tv/movie/watch/abc/")
+        resolved = importer.ResolvedMovie(
+            einthusan_title="Sabdham", einthusan_year=2025, einthusan_url=job.einthusan_url,
+            video_url="https://cdn/movie.mp4", session=MagicMock(), candidates=[_candidate()],
+        )
+        store.update(job.id, state="awaiting_verification", candidates=[_candidate()],
+                     selected_tmdb_id=111, resolved=resolved, radarr_movie_id=42)
+        return job
+
+    def test_defaults_to_a_single_worker(self, monkeypatch):
+        monkeypatch.delenv("DOWNLOAD_WORKERS", raising=False)
+        assert worker._download_pool()._max_workers == 1
+
+    def test_pool_size_follows_download_workers(self, monkeypatch):
+        monkeypatch.setenv("DOWNLOAD_WORKERS", "3")
+        assert worker._download_pool()._max_workers == 3
+
+    def test_two_workers_run_two_downloads_at_once(self, monkeypatch):
+        monkeypatch.setenv("DOWNLOAD_WORKERS", "2")
+        store = JobStore()
+        jobs = [self._ready_job(store), self._ready_job(store)]
+        both_running = threading.Barrier(2, timeout=3)  # only passes if they overlap
+
+        def fake_import(cfg, **kwargs):
+            both_running.wait()
+            return Path("/staging/x.mp4")
+
+        monkeypatch.setattr(importer, "run_download_and_import", fake_import)
+
+        for job in jobs:
+            worker.submit_download(store, CFG, job)
+        worker._download_pool().shutdown(wait=True)
+
+        assert [store.get(j.id).state for j in jobs] == ["done", "done"]
+
+    def test_one_worker_runs_downloads_one_after_another(self, monkeypatch):
+        monkeypatch.delenv("DOWNLOAD_WORKERS", raising=False)
+        store = JobStore()
+        jobs = [self._ready_job(store), self._ready_job(store)]
+        running, max_running, lock = 0, 0, threading.Lock()
+
+        def fake_import(cfg, **kwargs):
+            nonlocal running, max_running
+            with lock:
+                running += 1
+                max_running = max(max_running, running)
+            time.sleep(0.05)
+            with lock:
+                running -= 1
+            return Path("/staging/x.mp4")
+
+        monkeypatch.setattr(importer, "run_download_and_import", fake_import)
+
+        for job in jobs:
+            worker.submit_download(store, CFG, job)
+        worker._download_pool().shutdown(wait=True)
+
+        assert max_running == 1
+        assert [store.get(j.id).state for j in jobs] == ["done", "done"]

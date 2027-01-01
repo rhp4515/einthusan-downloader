@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import re
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
@@ -226,7 +227,7 @@ def remove_from_radarr(
 
 # ── Download + import ────────────────────────────────────────────────────
 
-_STAGING_PROBE_FILENAME = ".einthusan_write_check"
+_STAGING_PROBE_PREFIX = ".einthusan_write_check"
 
 
 def _verify_staging_dir_writable(cfg: dict, *, on_log: OnLog | None) -> Path:
@@ -244,7 +245,9 @@ def _verify_staging_dir_writable(cfg: dict, *, on_log: OnLog | None) -> Path:
     _log(on_log, "INFO", f"Staging directory (resolved): {staging}")
     try:
         staging.mkdir(parents=True, exist_ok=True)
-        probe = staging / _STAGING_PROBE_FILENAME
+        # Unique per call: downloads can run in parallel, and a shared name lets
+        # one download delete another's probe mid-check.
+        probe = staging / f"{_STAGING_PROBE_PREFIX}_{uuid.uuid4().hex}"
         probe.write_text("ok")
         probe.unlink()
     except OSError as exc:

@@ -14,7 +14,7 @@ from unittest.mock import MagicMock, patch, call
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
-from einthusan_dl import RadarrClient
+from einthusan_dl import RadarrClient, movie_file_changed
 
 # ── Shared fixtures ───────────────────────────────────────────────────────────
 
@@ -464,3 +464,48 @@ class TestLookupTmdbId:
         client._get = MagicMock(return_value=resp)
 
         assert client.lookup_tmdb_id(123) is None
+
+
+class TestGetMovieFile:
+    def _client_returning(self, body):
+        client = make_client()
+        resp = MagicMock()
+        resp.json.return_value = body
+        client._get = MagicMock(return_value=resp)
+        return client
+
+    def test_returns_movie_file_when_present(self):
+        client = self._client_returning({"hasFile": True, "movieFile": {"id": 7, "size": 123}})
+
+        assert client.get_movie_file(42) == {"id": 7, "size": 123}
+        client._get.assert_called_once_with("/api/v3/movie/42")
+
+    def test_returns_none_when_movie_has_no_file(self):
+        assert self._client_returning({"hasFile": False}).get_movie_file(42) is None
+
+    def test_propagates_radarr_errors(self):
+        client = make_client()
+        client._get = MagicMock(side_effect=RuntimeError("boom"))
+
+        with pytest.raises(RuntimeError):
+            client.get_movie_file(42)
+
+
+class TestMovieFileChanged:
+    OLD = {"id": 1, "size": 100}
+
+    def test_new_file_when_none_before(self):
+        assert movie_file_changed(None, {"id": 1, "size": 100}) is True
+
+    def test_no_file_after_is_never_a_change(self):
+        assert movie_file_changed(None, None) is False
+        assert movie_file_changed(self.OLD, None) is False
+
+    def test_replaced_file_has_new_id(self):
+        assert movie_file_changed(self.OLD, {"id": 2, "size": 100}) is True
+
+    def test_same_id_but_different_size_counts_as_changed(self):
+        assert movie_file_changed(self.OLD, {"id": 1, "size": 999}) is True
+
+    def test_identical_file_is_unchanged(self):
+        assert movie_file_changed(self.OLD, dict(self.OLD)) is False

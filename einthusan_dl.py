@@ -857,6 +857,20 @@ def _json_snippet(payload, limit: int = 2000) -> str:
         return repr(payload)[:limit]
 
 
+def movie_file_changed(before: dict | None, after: dict | None) -> bool:
+    """True if an import added a movie file or replaced the existing one.
+
+    A ManualImport command reports success even when Radarr rejected the file,
+    and on a re-download `hasFile` is already true from the old file, so the
+    only reliable evidence is that the file record itself changed.
+    """
+    if after is None:
+        return False
+    if before is None:
+        return True
+    return after.get("id") != before.get("id") or after.get("size") != before.get("size")
+
+
 class RadarrClient:
     """Wraps the Radarr v3 API for movie management and manual import."""
 
@@ -1204,18 +1218,11 @@ class RadarrClient:
         })
         log.info("DownloadedMoviesScan command sent.")
 
-    def movie_has_file(self, movie_id: int) -> bool:
-        """True when Radarr has a movie file registered for this movie.
-
-        A ManualImport command reports success even when every file was
-        rejected, so this is the only reliable confirmation that the import
-        actually landed.
-        """
-        try:
-            return bool(self._get(f"/api/v3/movie/{movie_id}").json().get("hasFile"))
-        except Exception as exc:
-            log.warning(f"Could not confirm whether movie {movie_id} has a file: {exc}")
-            return False
+    def get_movie_file(self, movie_id: int) -> dict | None:
+        """Return Radarr's current movie-file record (id, size, path, quality …),
+        or None when the movie has no file. Raises on a Radarr/HTTP error."""
+        data = self._get(f"/api/v3/movie/{movie_id}").json()
+        return data.get("movieFile") if data.get("hasFile") else None
 
     # ── Rescan ────────────────────────────────────────────────────────────────
 
@@ -1426,6 +1433,11 @@ def _radarr_import(
     # The folder path must be as seen by the Radarr container, which can
     # differ from STAGING_DIR_HOST when Radarr runs in its own container/host.
     staging = cfg.get("staging_radarr") or cfg["staging_host"]
+    try:
+        file_before = radarr.get_movie_file(movie_id)
+    except Exception as exc:
+        log.warning(f"Could not read the movie's current file from Radarr ({exc})")
+        file_before = None
     import_items = radarr.manual_import_analyze(staging, movie_id)
 
     # Filter to only the file we just downloaded
@@ -1459,10 +1471,15 @@ def _radarr_import(
     time.sleep(3)
     radarr.rescan_movie(movie_id)
 
-    if not radarr.movie_has_file(movie_id):
+    try:
+        file_after = radarr.get_movie_file(movie_id)
+    except Exception as exc:
+        log.warning(f"Could not confirm the import with Radarr ({exc})")
+        file_after = None
+    if not movie_file_changed(file_before, file_after):
         log.error(
-            f"Radarr still has no file for '{movie_title} ({movie_year})' — the import "
-            f"did not land. The file is still at: {file_path}\n"
+            f"Radarr's movie file for '{movie_title} ({movie_year})' did not change — the import "
+            f"did not land (or was not an upgrade). The file is still at: {file_path}\n"
             "Check Radarr's Activity → Events for the rejection reason."
         )
         sys.exit(1)

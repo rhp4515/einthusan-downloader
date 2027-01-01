@@ -19,6 +19,9 @@ services:
       # host/NAS). Defaults to STAGING_DIR_HOST when unset.
       - STAGING_DIR_RADARR=${STAGING_DIR_RADARR:-/data/media/manual_imports}
       - API_PORT=8500
+      # Headless browser for Einthusan login: the blood-browser sidecar shares
+      # this container's network namespace, so it is reached on loopback.
+      - BROWSER_CDP_URL=ws://127.0.0.1:9222/?token=${BLOOD_BROWSER_TOKEN}
       - EINTHUSAN_API_KEY=${EINTHUSAN_API_KEY}
       # host.docker.internal resolves to the host machine, so Radarr at
       # localhost:7878 is reachable from inside the container.
@@ -26,12 +29,31 @@ services:
       - RADARR_URL=http://host.docker.internal:7878
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    depends_on:
+      - blood-browser
     healthcheck:
       test: ["CMD", "/app/.venv/bin/python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8500/api/v1/health')"]
       interval: 30s
       timeout: 10s
       start_period: 15s
       retries: 3
+
+  # Lightweight headless browser (no Chromium) used only for the Einthusan login.
+  # Joins einthusan-api's network namespace: CDP on 127.0.0.1:9222 is never
+  # published to the host or LAN, and the token is still required.
+  blood-browser:
+    image: ghcr.io/context-dot-dev/blood-browser:latest
+    container_name: blood-browser
+    restart: unless-stopped
+    init: true
+    network_mode: "service:einthusan-api"
+    environment:
+      BLOOD_BROWSER_TOKEN: ${BLOOD_BROWSER_TOKEN:?set BLOOD_BROWSER_TOKEN in .env}
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 1g
 
   einthusan-ui:
     build:

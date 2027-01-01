@@ -59,7 +59,7 @@ docker compose up --build -d
 ### `einthusan_dl.py` — `EinthusanClient` and `RadarrClient` details
 
 **`EinthusanClient`** handles auth and scraping:
-- Auth (tried in order): (1) cookie injection (`EINTHUSAN_COOKIES=sid=...`); (2) headless Chromium via Playwright (`_browser_login`) when username+password are set; (3) plain HTTP form POST fallback (`_form_login`) if Playwright is unavailable
+- Auth (tried in order): (1) cookie injection (`EINTHUSAN_COOKIES=sid=...`); (2) a headless browser driven by Playwright (`_browser_login`) when username+password are set — attaches over CDP to `BROWSER_CDP_URL` (the `blood-browser` compose sidecar; no Chromium in the Docker image) or, if unset, launches local Chromium (`playwright install chromium`, local dev only); (3) plain HTTP form POST fallback (`_form_login`) if Playwright is unavailable
 - `_browser_login` mechanism: Einthusan's login is **not** a form POST. `UILogin` registers a `'Login'` handler on the `arc65.page` event bus (CSRF handled internally via `arc65.page.id`). `UILogin` is never a global — it lives in a closure. We call `arc65.page.send('Login', { Email, Password })` directly. The server always returns HTTP 200; success/failure is detected from `data.Event === 'UserMessage' && data.Data.Err`.
 - `get_movie_info(url)` → scrapes `#UIVideoPlayer` element for `data-mp4-link`, `data-content-title`, `data-hls-link`; has 6 fallback extraction methods
 - `_cdn_hosts_from_page(soup)` → decodes the base64 `data-ejpingables` attribute on `#UIVideoPlayer` to get the live CDN hostname list; falls back to `cdn1/cdn2/cdn3.einthusan.io`
@@ -83,6 +83,8 @@ docker compose up --build -d
 | Variable | Notes |
 |---|---|
 | `EINTHUSAN_COOKIES` | `sid=<value>` from browser DevTools — preferred over username/password |
+| `BROWSER_CDP_URL` | CDP endpoint for the login browser, e.g. `ws://127.0.0.1:9222/?token=...` (blood-browser). Unset = launch local Chromium. Use the `ws://` form when a token is needed: Playwright drops the query string from `http://` URLs |
+| `BLOOD_BROWSER_TOKEN` | Required by docker-compose; shared secret for the blood-browser sidecar |
 | `EINTHUSAN_API_KEY` | Static API key for authentication (the `X-Api-Key` header) |
 | `API_PORT` | Port for the HTTP API service (default: `8500`) |
 | `EINTHUSAN_API_BASE` | URL of the API service (used by `app.py`; defaults to `http://localhost:8500` locally, `http://einthusan-api:8500` in Docker) |

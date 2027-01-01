@@ -12,6 +12,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
+from urllib.parse import urlparse
 
 import requests
 
@@ -312,6 +313,13 @@ def _download_with_retry(
 
     retry_client = EinthusanClient.__new__(EinthusanClient)
     retry_client.session = fresh.session
+
+    # download() resumes into an existing file. If the retry resolved to a
+    # different video (e.g. HD instead of UHD), appending would corrupt it.
+    if urlparse(fresh.video_url).path != urlparse(resolved.video_url).path:
+        _log(on_log, "WARNING", "Retry resolved to a different video file; restarting from zero")
+        dest_path.unlink(missing_ok=True)
+
     try:
         retry_client.download(fresh.video_url, dest_path, on_progress=on_progress)
     except DownloadCancelled:

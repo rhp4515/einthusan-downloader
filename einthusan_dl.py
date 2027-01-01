@@ -437,6 +437,10 @@ class EinthusanClient:
         soup = BeautifulSoup(resp.text, "lxml")
         log.debug("Page fetched successfully.")
 
+        upgraded = self._fetch_uhd_page(soup, url)
+        if upgraded:
+            url, resp, soup = upgraded
+
         title, year = self._extract_title_year(soup, url)
         language = self._extract_language(soup, url)
         video_url = self._extract_video_url(soup, resp.text, url)
@@ -448,6 +452,47 @@ class EinthusanClient:
             "video_url": video_url,
             "page_url": url,
         }
+
+    def _fetch_uhd_page(self, soup: BeautifulSoup, url: str):
+        """
+        If the page links to a uhd=true version of this same movie, fetch it.
+
+        Returns (uhd_url, response, soup), or None to stay on the current page:
+        no such link, already on it, or it isn't playable for this account
+        (Einthusan redirects to /buy/ without UHD access).
+        """
+        def is_uhd(candidate: str) -> bool:
+            query = urllib.parse.urlparse(candidate).query
+            return urllib.parse.parse_qs(query).get("uhd") == ["true"]
+
+        def movie_id(candidate: str) -> str | None:
+            m = re.search(r"/movie/watch/([^/]+)", urllib.parse.urlparse(candidate).path)
+            return m.group(1) if m else None
+
+        if is_uhd(url):
+            return None
+
+        links = (urllib.parse.urljoin(url, a["href"]) for a in soup.find_all("a", href=True))
+        uhd_url = next(
+            (link for link in links if is_uhd(link) and movie_id(link) == movie_id(url)),
+            None,
+        )
+        if not uhd_url:
+            return None
+
+        log.info(f"UHD version available — fetching: {uhd_url}")
+        try:
+            resp = self.session.get(uhd_url, timeout=30)
+            resp.raise_for_status()
+        except requests.RequestException as exc:
+            log.warning(f"Could not fetch the UHD page ({exc}) — using the HD version.")
+            return None
+
+        uhd_soup = BeautifulSoup(resp.text, "lxml")
+        if not is_uhd(resp.url) or not uhd_soup.select_one("#UIVideoPlayer[data-mp4-link]"):
+            log.warning(f"UHD page not playable (landed on {resp.url}) — using the HD version.")
+            return None
+        return uhd_url, resp, uhd_soup
 
     def _extract_title_year(self, soup: BeautifulSoup, page_url: str) -> tuple[str, int]:
         """Return (title, year) from the movie page."""

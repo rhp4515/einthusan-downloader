@@ -384,7 +384,7 @@ class TestRunDownloadAndImport(_ImportHarness):
 
         run_download_and_import(cfg, resolved=_resolved_movie(), candidate=SABDHAM_CANDIDATE, radarr_movie_id=42)
 
-        fake_radarr.manual_import_analyze.assert_called_once_with("/radarr-side/manual_imports", 42)
+        fake_radarr.manual_import_analyze.assert_called_once_with("/radarr-side/manual_imports")
         fake_radarr.manual_import_approve.assert_called_once()
 
     def test_falls_back_to_downloaded_movies_scan_using_staging_radarr_path(self, monkeypatch, tmp_path):
@@ -537,6 +537,31 @@ class TestLookupTmdbCandidate:
 class TestImportVerification(_ImportHarness):
     """The import must be judged by whether Radarr's movie file CHANGED, not by
     hasFile — on a re-download the old file already makes hasFile true."""
+
+    def test_imports_the_staged_file_not_a_same_named_library_file(self, monkeypatch, tmp_path):
+        cfg = self._cfg(tmp_path)
+        staged = {"id": 9, "path": str(tmp_path / "Sabdham (2025).mp4"), "movie": {"id": 42}, "quality": {}}
+        library = {"id": 8, "path": "/data/media/movies/Sabdham (2025)/Sabdham (2025).mp4", "movie": {"id": 42}, "quality": {}}
+        fake_radarr = self._fake_radarr(monkeypatch, cfg, import_items=[library, staged],
+                                        file_before=self.OLD_FILE, file_after=self.NEW_FILE)
+        self._fake_einthusan_new(monkeypatch)
+
+        run_download_and_import(cfg, resolved=_resolved_movie(), candidate=SABDHAM_CANDIDATE, radarr_movie_id=42)
+
+        approved = fake_radarr.manual_import_approve.call_args.args[0]
+        assert approved == [staged]
+
+    def test_fails_loudly_when_radarr_only_sees_the_library_file(self, monkeypatch, tmp_path):
+        cfg = self._cfg(tmp_path)
+        library = {"id": 8, "path": "/data/media/movies/Sabdham (2025)/Sabdham (2025).mp4", "movie": {"id": 42}, "quality": {}}
+        fake_radarr = self._fake_radarr(monkeypatch, cfg, import_items=[library],
+                                        file_before=self.OLD_FILE, file_after=self.OLD_FILE)
+        self._fake_einthusan_new(monkeypatch)
+
+        with pytest.raises(ImportFailedError, match="could not see"):
+            run_download_and_import(cfg, resolved=_resolved_movie(), candidate=SABDHAM_CANDIDATE, radarr_movie_id=42)
+
+        fake_radarr.manual_import_approve.assert_not_called()
 
     def test_first_import_succeeds_when_file_appears(self, monkeypatch, tmp_path):
         cfg = self._cfg(tmp_path)

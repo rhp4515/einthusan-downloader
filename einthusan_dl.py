@@ -857,6 +857,20 @@ def _json_snippet(payload, limit: int = 2000) -> str:
         return repr(payload)[:limit]
 
 
+def match_staged_import_items(items: list[dict], staging: str, filename: str) -> list[dict]:
+    """Pick the analysed items that are `filename` sitting directly in `staging`.
+
+    Matching on the name alone is not enough: a re-downloaded movie has the same
+    filename as the file already in the library, and importing that one would
+    move it onto itself.
+    """
+    staging_dir = Path(staging)
+    return [
+        item for item in items
+        if Path(item["path"]).name == filename and Path(item["path"]).parent == staging_dir
+    ]
+
+
 def movie_file_changed(before: dict | None, after: dict | None) -> bool:
     """True if an import added a movie file or replaced the existing one.
 
@@ -1081,10 +1095,16 @@ class RadarrClient:
 
     # ── Manual import ─────────────────────────────────────────────────────────
 
-    def manual_import_analyze(self, folder: str, movie_id: int = 0) -> list[dict]:
+    def manual_import_analyze(self, folder: str) -> list[dict]:
         """
         GET /api/v3/manualimport — ask Radarr to scan a folder and return candidates.
         folder must be the path AS SEEN BY THE RADARR CONTAINER.
+
+        Deliberately NOT scoped with movieId: with it, Radarr ignores `folder` and
+        returns the movie's existing library file instead (and 500s if the movie
+        has no folder yet). On a re-download that hid the staged file entirely and
+        left a same-named library file as the only candidate. The movie is
+        supplied per file when the import is approved, as the Radarr UI does.
 
         filterExistingFiles defaults to true in the API; we pass false so the file
         always appears even if Radarr thinks it already exists.
@@ -1093,29 +1113,8 @@ class RadarrClient:
             "folder": folder,
             "filterExistingFiles": False,   # boolean, not string
         }
-        if movie_id:
-            params["movieId"] = movie_id
         log.info(f"Analyzing folder for import (Radarr path): {folder}")
-        try:
-            resp = self._request(
-                "GET", "/api/v3/manualimport", params=params,
-                # Passing movieId makes Radarr scan that movie's library folder,
-                # which doesn't exist yet for a movie that has never had a file —
-                # it raises DirectoryNotFoundException and returns 500. Expected
-                # on every first import, and handled by the retry below.
-                expected_errors=(500,) if movie_id else (),
-            )
-        except requests.HTTPError as exc:
-            if exc.response is not None and exc.response.status_code == 500 and movie_id:
-                log.info(
-                    "Radarr returned 500 for the movieId-scoped scan (its library "
-                    f"folder for movie {movie_id} doesn't exist yet) — retrying the "
-                    "folder scan without movieId and matching on filename instead."
-                )
-                params.pop("movieId")
-                resp = self._request("GET", "/api/v3/manualimport", params=params)
-            else:
-                raise
+        resp = self._request("GET", "/api/v3/manualimport", params=params)
         items = resp.json()
         log.info(f"Manual import analysis returned {len(items)} candidate(s)")
         for item in items:
@@ -1161,17 +1160,20 @@ class RadarrClient:
             return 0
         payload = []
         for item in items:
-            matched_movie_id = (item.get("movie") or {}).get("id") or movie_id
+            # An explicit movie_id (already verified by the caller) beats Radarr's
+            # filename-based guess, which can pick a similarly named library movie.
+            matched_movie_id = movie_id or (item.get("movie") or {}).get("id")
             if not matched_movie_id:
                 log.warning(
                     f"Skipping '{Path(item['path']).name}': "
                     "Radarr could not match it to a movie and no fallback movie_id was provided."
                 )
                 continue
-            if not item.get("movie"):
+            guessed_id = (item.get("movie") or {}).get("id")
+            if guessed_id != matched_movie_id:
                 log.info(
-                    f"Radarr analyze returned movie=null for '{Path(item['path']).name}'; "
-                    f"using fallback movie_id={matched_movie_id}"
+                    f"Radarr guessed movie={guessed_id} for '{Path(item['path']).name}'; "
+                    f"importing into the verified movie_id={matched_movie_id} instead"
                 )
             payload.append({
                 "id":           item["id"],
@@ -1438,13 +1440,10 @@ def _radarr_import(
     except Exception as exc:
         log.warning(f"Could not read the movie's current file from Radarr ({exc})")
         file_before = None
-    import_items = radarr.manual_import_analyze(staging, movie_id)
+    import_items = radarr.manual_import_analyze(staging)
 
     # Filter to only the file we just downloaded
-    matching = [
-        item for item in import_items
-        if Path(item["path"]).name == file_path.name
-    ]
+    matching = match_staged_import_items(import_items, staging, file_path.name)
 
     if not matching:
         log.warning(

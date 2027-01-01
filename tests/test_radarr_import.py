@@ -14,7 +14,7 @@ from unittest.mock import MagicMock, patch, call
 import pytest
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
-from einthusan_dl import RadarrClient, movie_file_changed
+from einthusan_dl import RadarrClient, match_staged_import_items, movie_file_changed
 
 # ── Shared fixtures ───────────────────────────────────────────────────────────
 
@@ -213,6 +213,28 @@ class TestManualImportApprove:
         mock = MagicMock(return_value=post_resp)
         client._post = mock
         return mock
+
+    def test_explicit_movie_id_overrides_radarrs_filename_guess(self):
+        # Radarr guesses a movie from the filename. The caller has already
+        # verified the TMDB match, so the file must go to THAT movie even if
+        # Radarr guessed a different one.
+        client = make_client()
+        mock_post = self._mock_post(client)
+        guessed_wrong = {**SAMPLE_IMPORT_ITEM, "movie": {"id": 7}}
+
+        client.manual_import_approve([guessed_wrong], language_id=11, language_name="Tamil",
+                                     release_group="einthusan", movie_id=42)
+
+        assert mock_post.call_args[0][1]["files"][0]["movieId"] == 42
+
+    def test_falls_back_to_radarrs_guess_when_no_movie_id_given(self):
+        client = make_client()
+        mock_post = self._mock_post(client)
+
+        client.manual_import_approve([SAMPLE_IMPORT_ITEM], language_id=11, language_name="Tamil",
+                                     release_group="einthusan")
+
+        assert mock_post.call_args[0][1]["files"][0]["movieId"] == SAMPLE_IMPORT_ITEM["movie"]["id"]
 
     def test_language_is_tamil(self):
         client = make_client()
@@ -509,3 +531,40 @@ class TestMovieFileChanged:
 
     def test_identical_file_is_unchanged(self):
         assert movie_file_changed(self.OLD, dict(self.OLD)) is False
+
+
+class TestManualImportAnalyze:
+    def test_scans_the_folder_without_scoping_to_a_movie(self):
+        # With movieId, Radarr ignores `folder` and returns the movie's existing
+        # LIBRARY file, so a re-download's staged file was never seen.
+        client = make_client()
+        resp = MagicMock()
+        resp.json.return_value = [SAMPLE_IMPORT_ITEM]
+        client._request = MagicMock(return_value=resp)
+
+        items = client.manual_import_analyze("/data/media/manual_imports")
+
+        assert items == [SAMPLE_IMPORT_ITEM]
+        args, kwargs = client._request.call_args
+        assert args == ("GET", "/api/v3/manualimport")
+        assert kwargs["params"] == {"folder": "/data/media/manual_imports", "filterExistingFiles": False}
+
+
+class TestMatchStagedImportItems:
+    STAGING = "/data/media/manual_imports"
+    STAGED = {"id": 1, "path": "/data/media/manual_imports/Sabdham (2025).mp4"}
+    LIBRARY = {"id": 2, "path": "/data/media/movies/Sabdham (2025)/Sabdham (2025).mp4"}
+    OTHER = {"id": 3, "path": "/data/media/manual_imports/Other (2024).mp4"}
+
+    def test_matches_the_staged_file_by_name(self):
+        assert match_staged_import_items([self.OTHER, self.STAGED], self.STAGING, "Sabdham (2025).mp4") == [self.STAGED]
+
+    def test_never_matches_a_same_named_library_file(self):
+        assert match_staged_import_items([self.LIBRARY, self.STAGED], self.STAGING, "Sabdham (2025).mp4") == [self.STAGED]
+        assert match_staged_import_items([self.LIBRARY], self.STAGING, "Sabdham (2025).mp4") == []
+
+    def test_tolerates_a_trailing_slash_on_the_staging_path(self):
+        assert match_staged_import_items([self.STAGED], self.STAGING + "/", "Sabdham (2025).mp4") == [self.STAGED]
+
+    def test_returns_empty_when_nothing_matches(self):
+        assert match_staged_import_items([self.OTHER], self.STAGING, "Sabdham (2025).mp4") == []

@@ -20,6 +20,7 @@ from einthusan_dl import (
     EinthusanClient,
     RadarrClient,
     detect_extension,
+    match_staged_import_items,
     movie_file_changed,
     safe_filename,
 )
@@ -424,8 +425,8 @@ def _manual_import(cfg: dict, radarr: RadarrClient, radarr_movie_id: int, dest_p
             f"Asking Radarr to analyse the staging folder ({staging_radarr}) — "
             f"local file exists on this process: {local_exists} ({local_size_mb:.1f} MB)",
         )
-        import_items = radarr.manual_import_analyze(staging_radarr, radarr_movie_id)
-        matching = [i for i in import_items if Path(i["path"]).name == dest_path.name]
+        import_items = radarr.manual_import_analyze(staging_radarr)
+        matching = match_staged_import_items(import_items, staging_radarr, dest_path.name)
 
         if not matching:
             all_paths = [i.get("path", "") for i in import_items]

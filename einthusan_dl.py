@@ -236,11 +236,18 @@ class EinthusanClient:
         log.info("Loading login page via headless browser …")
 
         with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
+            cdp_url = os.getenv("BROWSER_CDP_URL", "").strip()
+            if cdp_url:
+                # Attach to an external CDP browser (e.g. `blood-browser serve --cdp`)
+                # instead of launching the bundled Chromium.
+                browser = p.chromium.connect_over_cdp(cdp_url)
+                log.info(f"Connected to external browser over CDP: {cdp_url.split('?')[0]}")
+            else:
+                browser = p.chromium.launch(headless=True, args=["--no-sandbox"])
+                log.info("Headless Chromium launched.")
             ctx = browser.new_context(user_agent=self.HEADERS["User-Agent"])
             page = ctx.new_page()
             self._instrument_page(page, "login")
-            log.info("Headless Chromium launched.")
 
             started = time.monotonic()
             try:

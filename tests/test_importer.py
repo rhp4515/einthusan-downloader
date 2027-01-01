@@ -21,6 +21,8 @@ from importer import (
     ResolveError,
     ResolvedMovie,
     TmdbCandidate,
+    TmdbNotFoundError,
+    lookup_tmdb_candidate,
     resolve_movie,
     run_download_and_import,
 )
@@ -131,12 +133,19 @@ class TestResolveMovie:
         with pytest.raises(ResolveError):
             resolve_movie(CFG, "https://einthusan.tv/movie/watch/abc123/")
 
-    def test_raises_resolve_error_when_no_tmdb_results(self, monkeypatch):
+    def test_returns_empty_candidates_when_no_tmdb_results(self, monkeypatch):
+        # A failed title search must not kill the job: the user can still
+        # supply a TMDB id by hand while the job awaits verification.
         _fake_einthusan_client(monkeypatch)
         _fake_radarr_client(monkeypatch, lookup_results=[])
+        logs = []
 
-        with pytest.raises(ResolveError):
-            resolve_movie(CFG, "https://einthusan.tv/movie/watch/abc123/")
+        result = resolve_movie(CFG, "https://einthusan.tv/movie/watch/abc123/",
+                               on_log=lambda lvl, txt: logs.append((lvl, txt)))
+
+        assert result.candidates == []
+        assert result.video_url == "https://cdn1.einthusan.io/movie.mp4"
+        assert any("No TMDB results" in txt for _lvl, txt in logs)
 
     def test_raises_radarr_unavailable_on_lookup_failure(self, monkeypatch):
         _fake_einthusan_client(monkeypatch)
@@ -481,3 +490,34 @@ class TestVerifyStagingDirWritable:
 
         with pytest.raises(DownloadError, match="not writable"):
             importer._verify_staging_dir_writable(cfg, on_log=None)
+
+
+class TestLookupTmdbCandidate:
+    def test_returns_candidate_for_known_tmdb_id(self, monkeypatch):
+        fake = _fake_radarr_client(monkeypatch)
+        fake.lookup_tmdb_id.return_value = TMDB_LOOKUP_RESULTS[0]
+
+        candidate = lookup_tmdb_candidate(CFG, 111)
+
+        fake.lookup_tmdb_id.assert_called_once_with(111)
+        assert candidate == TmdbCandidate(
+            tmdb_id=111, title="Sabdham", year=2025,
+            tmdb_url="https://www.themoviedb.org/movie/111",
+            poster_url="https://image.tmdb.org/poster111.jpg",
+        )
+
+    def test_raises_tmdb_not_found_when_radarr_has_no_match(self, monkeypatch):
+        fake = _fake_radarr_client(monkeypatch)
+        fake.lookup_tmdb_id.return_value = None
+
+        with pytest.raises(TmdbNotFoundError) as exc:
+            lookup_tmdb_candidate(CFG, 999)
+
+        assert exc.value.code == "tmdb_not_found"
+
+    def test_raises_radarr_unavailable_when_radarr_errors(self, monkeypatch):
+        fake = _fake_radarr_client(monkeypatch)
+        fake.lookup_tmdb_id.side_effect = RuntimeError("connection refused")
+
+        with pytest.raises(importer.RadarrUnavailableError):
+            lookup_tmdb_candidate(CFG, 111)

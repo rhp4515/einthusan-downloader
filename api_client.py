@@ -2,9 +2,24 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 import requests
+
+_TMDB_URL_RE = re.compile(r"themoviedb\.org/movie/(\d+)", re.IGNORECASE)
+_TMDB_PLAIN_RE = re.compile(r"(?:tmdb:)?(\d+)", re.IGNORECASE)
+
+
+def parse_tmdb_id(text: str) -> int | None:
+    """Extract a TMDB movie id from a bare id, `tmdb:<id>`, or a themoviedb.org
+    movie URL. Returns None if nothing usable (or the id is not positive)."""
+    text = text.strip()
+    match = _TMDB_URL_RE.search(text) or _TMDB_PLAIN_RE.fullmatch(text)
+    if not match:
+        return None
+    tmdb_id = int(match.group(1))
+    return tmdb_id if tmdb_id > 0 else None
 
 
 class EinthusanApiError(Exception):

@@ -50,6 +50,10 @@ class RadarrUnavailableError(ImporterError):
     code = "radarr_unavailable"
 
 
+class TmdbNotFoundError(ImporterError):
+    code = "tmdb_not_found"
+
+
 class DownloadError(ImporterError):
     code = "download_failed"
 
@@ -132,9 +136,11 @@ def resolve_movie(cfg: dict, einthusan_url: str, *, on_log: OnLog | None = None)
         raise RadarrUnavailableError(str(exc)) from exc
 
     if not results:
-        message = f"No TMDB results found for '{movie_info['title']}' ({movie_info['year']})"
-        _log(on_log, "ERROR", message)
-        raise ResolveError(message)
+        # Not fatal: the job still awaits verification so the user can supply a
+        # TMDB id by hand (PATCH /jobs/{id}).
+        _log(on_log, "WARNING",
+             f"No TMDB results found for '{movie_info['title']}' ({movie_info['year']}) "
+             "— a TMDB id must be chosen manually")
 
     candidates = [_to_candidate(r) for r in results[:5]]
 
@@ -146,6 +152,20 @@ def resolve_movie(cfg: dict, einthusan_url: str, *, on_log: OnLog | None = None)
         session=client.session,
         candidates=candidates,
     )
+
+
+def lookup_tmdb_candidate(cfg: dict, tmdb_id: int) -> TmdbCandidate:
+    """Resolve a user-supplied TMDB id to a candidate via Radarr.
+    Raises TmdbNotFoundError (no such id) or RadarrUnavailableError."""
+    radarr = RadarrClient(cfg["radarr"]["url"], cfg["radarr"]["api_key"])
+    try:
+        result = radarr.lookup_tmdb_id(tmdb_id)
+    except Exception as exc:
+        log.error(f"Radarr TMDB id lookup failed: {exc}")
+        raise RadarrUnavailableError(str(exc)) from exc
+    if result is None:
+        raise TmdbNotFoundError(f"TMDB id {tmdb_id} was not found")
+    return _to_candidate(result)
 
 
 # ── Add / remove in Radarr ───────────────────────────────────────────────

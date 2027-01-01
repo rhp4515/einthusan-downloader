@@ -179,6 +179,7 @@
       },
       "patch": {
         "summary": "Patch Job",
+        "description": "Choose the TMDB match. An id outside the job's candidates is looked up\nvia Radarr and added to the candidates, so any TMDB id can be used.",
         "operationId": "patch_job_api_v1_jobs__job_id__patch",
         "security": [
           {
@@ -248,7 +249,17 @@
             }
           },
           "422": {
-            "description": "tmdb_id is not one of the job's candidates (code: `tmdb_not_in_candidates`)",
+            "description": "TMDB has no movie with that id (code: `tmdb_not_found`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorOut"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "Radarr unreachable while looking the id up (code: `radarr_unavailable`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -376,8 +387,8 @@
               }
             }
           },
-          "502": {
-            "description": "Radarr rejected the request (codes: `radarr_unavailable`, `import_failed`, `download_failed`)",
+          "422": {
+            "description": "No TMDB match selected (code: `no_tmdb_selected`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -386,12 +397,12 @@
               }
             }
           },
-          "422": {
-            "description": "Validation Error",
+          "502": {
+            "description": "Radarr rejected the request (codes: `radarr_unavailable`, `import_failed`, `download_failed`)",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "$ref": "#/components/schemas/ErrorOut"
                 }
               }
             }
@@ -543,7 +554,9 @@
         "properties": {
           "tmdb_id": {
             "type": "integer",
-            "title": "Tmdb Id"
+            "exclusiveMinimum": 0.0,
+            "title": "Tmdb Id",
+            "description": "TMDB id to use. Any valid id is accepted, not only the listed candidates."
           }
         },
         "type": "object",

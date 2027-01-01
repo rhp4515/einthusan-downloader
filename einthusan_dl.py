@@ -979,6 +979,13 @@ class RadarrClient:
         log.debug(f"Got {len(results)} results from TMDB lookup")
         return results
 
+    def lookup_tmdb_id(self, tmdb_id: int) -> dict | None:
+        """Look up a single movie by TMDB id via Radarr's lookup. None if unknown."""
+        log.info(f"Looking up TMDB id {tmdb_id} via Radarr")
+        resp = self._get("/api/v3/movie/lookup", term=f"tmdb:{tmdb_id}")
+        results = resp.json()
+        return next((r for r in results if r.get("tmdbId") == tmdb_id), None)
+
     def get_existing_movie(self, tmdb_id: int) -> dict | None:
         """Return the Radarr movie record if it already exists in the library."""
         resp = self._get("/api/v3/movie", tmdbId=tmdb_id)

@@ -7,7 +7,7 @@ import responses
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from api_client import EinthusanApiClient, EinthusanApiError, JobView
+from api_client import EinthusanApiClient, EinthusanApiError, JobView, parse_tmdb_id
 
 BASE = "http://localhost:8000"
 API_KEY = "test-key"
@@ -146,3 +146,20 @@ class TestListJobs:
 
         assert len(jobs) == 1
         assert jobs[0].id == "job-1"
+
+
+class TestParseTmdbId:
+    @pytest.mark.parametrize("text,expected", [
+        ("1234567", 1234567),
+        ("  1234567 \n", 1234567),
+        ("https://www.themoviedb.org/movie/1234567", 1234567),
+        ("https://www.themoviedb.org/movie/1234567-mayan-chapter-1/", 1234567),
+        ("themoviedb.org/movie/42?language=en-US", 42),
+        ("tmdb:987", 987),
+    ])
+    def test_extracts_id(self, text, expected):
+        assert parse_tmdb_id(text) == expected
+
+    @pytest.mark.parametrize("text", ["", "abc", "0", "-5", "https://www.themoviedb.org/tv/123", "12 34"])
+    def test_returns_none_for_unusable_input(self, text):
+        assert parse_tmdb_id(text) is None

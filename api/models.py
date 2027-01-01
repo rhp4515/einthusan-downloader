@@ -50,7 +50,7 @@ class JobOut(BaseModel):
 
 
 class PatchJobRequest(BaseModel):
-    tmdb_id: int
+    tmdb_id: int = Field(..., gt=0, description="TMDB id to use. Any valid id is accepted, not only the listed candidates.")
 
 
 class HealthOut(BaseModel):

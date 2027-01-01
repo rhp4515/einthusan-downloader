@@ -316,7 +316,9 @@ State-specific fields:
 ```
 - `404` `job_not_found`.
 - `409` `invalid_state` if not `awaiting_verification`.
-- `422` `tmdb_not_in_candidates` if `tmdb_id` is not in `candidates`.
+- Any positive `tmdb_id` is accepted. One outside `candidates` is looked up via Radarr (`/movie/lookup?term=tmdb:<id>`), appended to `candidates` and selected.
+- `422` `tmdb_not_found` if TMDB/Radarr has no movie with that id; `502` `radarr_unavailable` if Radarr can't be reached for the lookup.
+- If the automatic title search finds nothing, the job still reaches `awaiting_verification` with empty `candidates` and `selected_tmdb_id: null`; PATCH a `tmdb_id` to proceed. `POST .../download` returns `422` `no_tmdb_selected` until one is chosen.
 - `200` updated job view. Backend: `remove_from_radarr(old radarr_movie_id)`
   then `add_to_radarr(chosen candidate, monitored=False)`; updates `match`.
   If the chosen candidate equals the current match, it is a no-op `200`.
@@ -370,7 +372,8 @@ Every 4xx/5xx response body:
 | `invalid_url` | 422 | not a valid Einthusan movie URL |
 | `job_not_found` | 404 | unknown or reaped job id |
 | `invalid_state` | 409 | operation not allowed in the job's current state |
-| `tmdb_not_in_candidates` | 422 | `PATCH` tmdb_id not among candidates |
+| `tmdb_not_found` | 422 | `PATCH` tmdb_id does not exist on TMDB |
+| `no_tmdb_selected` | 422 | `POST .../download` before any TMDB match is selected |
 | `resolve_failed` | (in job body) | login / scrape / lookup failed |
 | `download_failed` | (in job body) | streaming the file failed |
 | `import_failed` | (in job body) | Radarr import + fallback both failed |

@@ -4,12 +4,22 @@ from __future__ import annotations
 
 import time
 from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 
 import importer
 from api.jobs import Job, JobStore, Progress
+from api.settings import download_workers_from_env
 
 resolve_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="resolve")
-download_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="download")
+
+
+@lru_cache(maxsize=1)
+def _download_pool() -> ThreadPoolExecutor:
+    """The download pool, sized by DOWNLOAD_WORKERS (default 1 = serial).
+
+    Built on first use, not at import: `.env` is only loaded when the app's
+    settings are, which happens after this module is imported."""
+    return ThreadPoolExecutor(max_workers=download_workers_from_env(), thread_name_prefix="download")
 
 _PROGRESS_SAMPLE_SECONDS = 0.5
 
@@ -41,7 +51,7 @@ def _run_resolve(store: JobStore, core_config: dict, job_id: str) -> None:
 
 
 def submit_download(store: JobStore, core_config: dict, job: Job) -> None:
-    download_pool.submit(_run_download, store, core_config, job.id)
+    _download_pool().submit(_run_download, store, core_config, job.id)
 
 
 def _make_progress_callback(store: JobStore, job_id: str):

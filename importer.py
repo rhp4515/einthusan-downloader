@@ -20,6 +20,7 @@ from einthusan_dl import (
     EinthusanClient,
     RadarrClient,
     detect_extension,
+    movie_file_changed,
     safe_filename,
 )
 
@@ -295,6 +296,14 @@ def run_download_and_import(
     filename = safe_filename(candidate.title, candidate.year, ext)
     dest_path = staging / filename
 
+    if dest_path.exists():
+        # download() resumes into an existing file, which would splice a stale
+        # partial (possibly a different quality) onto this download.
+        _log(on_log, "WARNING",
+             f"Removing stale staging file from an earlier attempt: {dest_path} "
+             f"({dest_path.stat().st_size / 1e6:.1f} MB)")
+        dest_path.unlink()
+
     _log(on_log, "INFO", f"Downloading to: {dest_path}")
     _download_with_retry(cfg, resolved, dest_path, on_progress=on_progress, on_log=on_log)
 
@@ -348,9 +357,63 @@ def _download_with_retry(
         raise DownloadError(str(retry_exc)) from retry_exc
 
 
+def _describe_movie_file(movie_file: dict) -> str:
+    quality = (movie_file.get("quality") or {}).get("quality", {}).get("name", "unknown quality")
+    size_mb = (movie_file.get("size") or 0) / 1e6
+    return f"{quality}, {size_mb:.0f} MB"
+
+
+def _snapshot_movie_file(radarr: RadarrClient, radarr_movie_id: int, on_log: OnLog | None) -> dict | None:
+    """Radarr's current movie file, taken before importing so the result can be
+    compared afterwards. None if there is none (or it can't be read)."""
+    try:
+        return radarr.get_movie_file(radarr_movie_id)
+    except Exception as exc:
+        _log(on_log, "WARNING",
+             f"Could not read the movie's current file from Radarr ({exc}); "
+             "the import will only be checked for a file existing")
+        return None
+
+
+def _confirm_import_landed(
+    radarr: RadarrClient,
+    radarr_movie_id: int,
+    file_before: dict | None,
+    staging_radarr: str,
+    on_log: OnLog | None,
+) -> None:
+    """Raise ImportFailedError unless Radarr's movie file was added or replaced.
+
+    ManualImport can report success while Radarr silently rejected the file,
+    and `hasFile` alone can't detect that once an older file exists.
+    """
+    try:
+        file_after = radarr.get_movie_file(radarr_movie_id)
+    except Exception as exc:
+        raise ImportFailedError(f"Could not confirm the import with Radarr: {exc}") from exc
+
+    if movie_file_changed(file_before, file_after):
+        _log(on_log, "INFO", f"Import confirmed — Radarr now has {_describe_movie_file(file_after)} ✓")
+        return
+
+    if file_before is None:
+        raise ImportFailedError(
+            "Radarr's ManualImport command completed but the movie still has no "
+            f"file. The file may remain in '{staging_radarr}' — check Radarr's logs "
+            "(Activity → Events) for the rejection reason."
+        )
+    raise ImportFailedError(
+        f"Radarr kept its previous file ({_describe_movie_file(file_before)}) and did not "
+        f"replace it with the new download. The new file may remain in '{staging_radarr}'. "
+        "Check Activity → Events for the reason — most likely the movie's quality profile "
+        "doesn't allow upgrades, or doesn't include the new file's quality."
+    )
+
+
 def _manual_import(cfg: dict, radarr: RadarrClient, radarr_movie_id: int, dest_path: Path, *, on_log: OnLog | None) -> None:
     staging_radarr = cfg.get("staging_radarr") or cfg["staging_host"]
     radarr_file_path = str(Path(staging_radarr) / dest_path.name)
+    file_before = _snapshot_movie_file(radarr, radarr_movie_id, on_log)
     try:
         tamil_lang_id = radarr.get_language_id("Tamil")
 
@@ -406,15 +469,7 @@ def _manual_import(cfg: dict, radarr: RadarrClient, radarr_movie_id: int, dest_p
         if cmd_id:
             radarr.wait_for_command(cmd_id, timeout=60)
 
-        # The command can complete "successfully" having silently rejected the
-        # file, so confirm Radarr actually ended up with a movie file.
-        if not radarr.movie_has_file(radarr_movie_id):
-            raise ImportFailedError(
-                "Radarr's ManualImport command completed but the movie still has no "
-                f"file. The file may remain in '{staging_radarr}' — check Radarr's logs "
-                "(Activity → Events) for the rejection reason."
-            )
-        _log(on_log, "INFO", "Import confirmed — Radarr now has the movie file ✓")
+        _confirm_import_landed(radarr, radarr_movie_id, file_before, staging_radarr, on_log)
     except ImportFailedError:
         raise
     except Exception as imp_exc:
@@ -426,3 +481,4 @@ def _manual_import(cfg: dict, radarr: RadarrClient, radarr_movie_id: int, dest_p
                 radarr.wait_for_command(cmd_id, timeout=60)
         except Exception as scan_exc:
             raise ImportFailedError(f"Both manual import and DownloadedMoviesScan failed: {scan_exc}") from scan_exc
+        _confirm_import_landed(radarr, radarr_movie_id, file_before, staging_radarr, on_log)

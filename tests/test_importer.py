@@ -276,7 +276,7 @@ def _resolved_movie(session=None):
     )
 
 
-class TestRunDownloadAndImport:
+class _ImportHarness:
     """
     Uses pytest's `tmp_path` (a real, unique, auto-cleaned temp directory per
     test) as the staging host instead of the fake CFG['staging_host']
@@ -291,8 +291,17 @@ class TestRunDownloadAndImport:
     def _cfg(self, tmp_path):
         return {**CFG, "staging_host": str(tmp_path)}
 
-    def _fake_radarr(self, monkeypatch, cfg, *, existing_movie=None, import_items=None):
+    NO_FILE = None
+    OLD_FILE = {"id": 1, "size": 500_000_000, "path": "/movies/Sabdham (2025)/Sabdham (2025).mp4",
+                "quality": {"quality": {"name": "SDTV"}}}
+    NEW_FILE = {"id": 2, "size": 4_000_000_000, "path": "/movies/Sabdham (2025)/Sabdham (2025).mp4",
+                "quality": {"quality": {"name": "HDTV-2160p"}}}
+
+    def _fake_radarr(self, monkeypatch, cfg, *, existing_movie=None, import_items=None,
+                     file_before=NO_FILE, file_after=NEW_FILE):
         fake_radarr = MagicMock()
+        # First call = snapshot before the import, second = check after it.
+        fake_radarr.get_movie_file.side_effect = [file_before, file_after]
         fake_radarr.get_existing_movie.return_value = existing_movie or {"id": 42, "monitored": False, "tmdbId": 111}
         fake_radarr.rescan_movie.return_value = 1
         fake_radarr.wait_for_command.return_value = True
@@ -317,6 +326,8 @@ class TestRunDownloadAndImport:
         )
         return fake_client
 
+
+class TestRunDownloadAndImport(_ImportHarness):
     def test_happy_path_downloads_and_imports(self, monkeypatch, tmp_path):
         cfg = self._cfg(tmp_path)
         fake_radarr = self._fake_radarr(monkeypatch, cfg)
@@ -373,7 +384,7 @@ class TestRunDownloadAndImport:
 
         run_download_and_import(cfg, resolved=_resolved_movie(), candidate=SABDHAM_CANDIDATE, radarr_movie_id=42)
 
-        fake_radarr.manual_import_analyze.assert_called_once_with("/radarr-side/manual_imports", 42)
+        fake_radarr.manual_import_analyze.assert_called_once_with("/radarr-side/manual_imports")
         fake_radarr.manual_import_approve.assert_called_once()
 
     def test_falls_back_to_downloaded_movies_scan_using_staging_radarr_path(self, monkeypatch, tmp_path):
@@ -543,3 +554,107 @@ class TestStagingProbeIsSafeUnderConcurrency:
 
         assert errors == []
         assert list(tmp_path.iterdir()) == []  # every probe file cleaned up
+
+
+class TestImportVerification(_ImportHarness):
+    """The import must be judged by whether Radarr's movie file CHANGED, not by
+    hasFile — on a re-download the old file already makes hasFile true."""
+
+    def test_imports_the_staged_file_not_a_same_named_library_file(self, monkeypatch, tmp_path):
+        cfg = self._cfg(tmp_path)
+        staged = {"id": 9, "path": str(tmp_path / "Sabdham (2025).mp4"), "movie": {"id": 42}, "quality": {}}
+        library = {"id": 8, "path": "/data/media/movies/Sabdham (2025)/Sabdham (2025).mp4", "movie": {"id": 42}, "quality": {}}
+        fake_radarr = self._fake_radarr(monkeypatch, cfg, import_items=[library, staged],
+                                        file_before=self.OLD_FILE, file_after=self.NEW_FILE)
+        self._fake_einthusan_new(monkeypatch)
+
+        run_download_and_import(cfg, resolved=_resolved_movie(), candidate=SABDHAM_CANDIDATE, radarr_movie_id=42)
+
+        approved = fake_radarr.manual_import_approve.call_args.args[0]
+        assert approved == [staged]
+
+    def test_fails_loudly_when_radarr_only_sees_the_library_file(self, monkeypatch, tmp_path):
+        cfg = self._cfg(tmp_path)
+        library = {"id": 8, "path": "/data/media/movies/Sabdham (2025)/Sabdham (2025).mp4", "movie": {"id": 42}, "quality": {}}
+        fake_radarr = self._fake_radarr(monkeypatch, cfg, import_items=[library],
+                                        file_before=self.OLD_FILE, file_after=self.OLD_FILE)
+        self._fake_einthusan_new(monkeypatch)
+
+        with pytest.raises(ImportFailedError, match="could not see"):
+            run_download_and_import(cfg, resolved=_resolved_movie(), candidate=SABDHAM_CANDIDATE, radarr_movie_id=42)
+
+        fake_radarr.manual_import_approve.assert_not_called()
+
+    def test_first_import_succeeds_when_file_appears(self, monkeypatch, tmp_path):
+        cfg = self._cfg(tmp_path)
+        self._fake_radarr(monkeypatch, cfg, file_before=self.NO_FILE, file_after=self.NEW_FILE)
+        self._fake_einthusan_new(monkeypatch)
+
+        run_download_and_import(cfg, resolved=_resolved_movie(), candidate=SABDHAM_CANDIDATE, radarr_movie_id=42)
+
+    def test_first_import_fails_when_no_file_appears(self, monkeypatch, tmp_path):
+        cfg = self._cfg(tmp_path)
+        self._fake_radarr(monkeypatch, cfg, file_before=self.NO_FILE, file_after=self.NO_FILE)
+        self._fake_einthusan_new(monkeypatch)
+
+        with pytest.raises(ImportFailedError, match="no file"):
+            run_download_and_import(cfg, resolved=_resolved_movie(), candidate=SABDHAM_CANDIDATE, radarr_movie_id=42)
+
+    def test_reimport_succeeds_when_radarr_replaces_the_file(self, monkeypatch, tmp_path):
+        cfg = self._cfg(tmp_path)
+        self._fake_radarr(monkeypatch, cfg, file_before=self.OLD_FILE, file_after=self.NEW_FILE)
+        self._fake_einthusan_new(monkeypatch)
+        logs = []
+
+        run_download_and_import(cfg, resolved=_resolved_movie(), candidate=SABDHAM_CANDIDATE,
+                                radarr_movie_id=42, on_log=lambda lvl, txt: logs.append(txt))
+
+        assert any("HDTV-2160p" in t for t in logs)  # the new quality is reported
+
+    def test_reimport_fails_when_radarr_keeps_the_old_file(self, monkeypatch, tmp_path):
+        cfg = self._cfg(tmp_path)
+        self._fake_radarr(monkeypatch, cfg, file_before=self.OLD_FILE, file_after=self.OLD_FILE)
+        self._fake_einthusan_new(monkeypatch)
+
+        with pytest.raises(ImportFailedError) as exc:
+            run_download_and_import(cfg, resolved=_resolved_movie(), candidate=SABDHAM_CANDIDATE, radarr_movie_id=42)
+
+        message = str(exc.value)
+        assert "previous file" in message and "SDTV" in message  # names what Radarr kept
+        assert "upgrade" in message  # points at the quality profile
+
+    def test_unreadable_snapshot_falls_back_to_file_exists_check(self, monkeypatch, tmp_path):
+        cfg = self._cfg(tmp_path)
+        fake_radarr = self._fake_radarr(monkeypatch, cfg)
+        fake_radarr.get_movie_file.side_effect = [RuntimeError("Radarr blip"), self.NEW_FILE]
+        self._fake_einthusan_new(monkeypatch)
+
+        run_download_and_import(cfg, resolved=_resolved_movie(), candidate=SABDHAM_CANDIDATE, radarr_movie_id=42)
+
+    def test_fallback_scan_path_is_also_verified(self, monkeypatch, tmp_path):
+        cfg = self._cfg(tmp_path)
+        fake_radarr = self._fake_radarr(monkeypatch, cfg, file_before=self.OLD_FILE, file_after=self.OLD_FILE)
+        fake_radarr.manual_import_approve.side_effect = RuntimeError("Radarr 500")
+        self._fake_einthusan_new(monkeypatch)
+
+        with pytest.raises(ImportFailedError, match="previous file"):
+            run_download_and_import(cfg, resolved=_resolved_movie(), candidate=SABDHAM_CANDIDATE, radarr_movie_id=42)
+
+    def test_removes_stale_staging_file_before_downloading(self, monkeypatch, tmp_path):
+        cfg = self._cfg(tmp_path)
+        self._fake_radarr(monkeypatch, cfg)
+        stale = tmp_path / "Sabdham (2025).mp4"
+        stale.write_bytes(b"partial download from a previous attempt")
+        seen = {}
+
+        def download(video_url, dest_path, on_progress=None):
+            seen["existed_at_download"] = Path(dest_path).exists()
+            Path(dest_path).write_bytes(b"fresh")
+            return Path(dest_path)
+
+        self._fake_einthusan_new(monkeypatch, download_side_effect=download)
+
+        run_download_and_import(cfg, resolved=_resolved_movie(), candidate=SABDHAM_CANDIDATE, radarr_movie_id=42)
+
+        assert seen["existed_at_download"] is False
+        assert stale.read_bytes() == b"fresh"

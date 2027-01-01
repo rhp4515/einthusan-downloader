@@ -67,9 +67,9 @@ docker compose up --build -d
 - `download(url, dest_path, on_progress)` → streams download with tqdm / callback progress
 
 **`RadarrClient`** wraps Radarr v3 API:
-- `manual_import_analyze(folder, movie_id)` → GET `/api/v3/manualimport`; `filterExistingFiles` must be Python `False` (bool), not string
+- `manual_import_analyze(folder)` → GET `/api/v3/manualimport`; `filterExistingFiles` must be Python `False` (bool), not string. **Never pass `movieId`**: Radarr then ignores `folder` and returns the movie's existing *library* file, which on a re-download has the same filename as the staged one and was silently "imported" onto itself. Pick the staged file with `match_staged_import_items` (name AND parent dir), and pass the verified `movie_id` to `manual_import_approve` (it overrides Radarr's filename guess)
 - `manual_import_approve(items, ...)` → POST `/api/v3/command` with `{"name": "ManualImport", "importMode": "move", "files": [...]}`; returns the command ID. **Do not POST to `/api/v3/manualimport`** — that is only the *reprocess* endpoint: it re-runs the analysis, echoes the decisions back with a 200 and imports nothing (silent no-op). Each file entry requires `id` from the GET response, `movieId` as direct int, no `shouldReplace` (schema uses `additionalProperties: false`)
-- `movie_has_file(movie_id)` → GET `/api/v3/movie/{id}` `hasFile`; a ManualImport command reports success even when every file was rejected, so this is the only reliable confirmation the import landed
+- `get_movie_file(movie_id)` → GET `/api/v3/movie/{id}` `movieFile` (None if `hasFile` is false). A ManualImport command reports success even when every file was rejected, and on a re-download `hasFile` is already true from the old file — so the importer snapshots the file before importing and `movie_file_changed(before, after)` (new file id or size) is the only reliable confirmation the import landed. Radarr takes the *resolution* from the video via MediaInfo and the *source* from the filename (SDTV when absent), so a UHD file imports as e.g. `HDTV-2160p`; replacing an older file also needs a quality profile that allows upgrades
 - `rescan_movie(movie_id)` → returns command ID (int)
 - `wait_for_command(command_id, timeout)` → polls `GET /api/v3/command/{id}` until `completed`/`failed`
 

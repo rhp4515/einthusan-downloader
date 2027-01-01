@@ -29,8 +29,6 @@ services:
       - RADARR_URL=http://host.docker.internal:7878
     extra_hosts:
       - "host.docker.internal:host-gateway"
-    depends_on:
-      - blood-browser
     healthcheck:
       test: ["CMD", "/app/.venv/bin/python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8500/api/v1/health')"]
       interval: 30s

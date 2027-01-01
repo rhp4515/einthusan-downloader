@@ -83,8 +83,12 @@ def get_job(job_id: str, request: Request) -> JobOut:
 
 
 @router.patch("/jobs/{job_id}", response_model=JobOut, dependencies=[Depends(require_api_key)],
-              responses={**STATE_ERRORS, 422: {**_ERR, "description": "tmdb_id is not one of the job's candidates (code: `tmdb_not_in_candidates`)"}})
+              responses={**STATE_ERRORS,
+                         422: {**_ERR, "description": "TMDB has no movie with that id (code: `tmdb_not_found`)"},
+                         502: {**_ERR, "description": "Radarr unreachable while looking the id up (code: `radarr_unavailable`)"}})
 def patch_job(job_id: str, body: PatchJobRequest, request: Request) -> JobOut:
+    """Choose the TMDB match. An id outside the job's candidates is looked up
+    via Radarr and added to the candidates, so any TMDB id can be used."""
     store = request.app.state.job_store
     job = store.get(job_id)
     if job is None:
@@ -94,17 +98,22 @@ def patch_job(job_id: str, body: PatchJobRequest, request: Request) -> JobOut:
             status_code=409,
             detail={"error": {"code": "invalid_state", "message": f"Job is in state '{job.state}', not 'awaiting_verification'"}},
         )
-    if body.tmdb_id not in {c.tmdb_id for c in job.candidates}:
-        raise HTTPException(
-            status_code=422,
-            detail={"error": {"code": "tmdb_not_in_candidates", "message": "tmdb_id must be one of the job's candidates"}},
-        )
-    store.update(job_id, selected_tmdb_id=body.tmdb_id)
+    if body.tmdb_id in {c.tmdb_id for c in job.candidates}:
+        store.update(job_id, selected_tmdb_id=body.tmdb_id)
+        return _job_to_out(store.get(job_id))
+
+    try:
+        candidate = importer.lookup_tmdb_candidate(request.app.state.settings.core_config, body.tmdb_id)
+    except importer.TmdbNotFoundError as exc:
+        raise HTTPException(status_code=422, detail={"error": {"code": exc.code, "message": str(exc)}})
+    except importer.ImporterError as exc:
+        raise HTTPException(status_code=502, detail={"error": {"code": exc.code, "message": str(exc)}})
+    store.update(job_id, candidates=[*job.candidates, candidate], selected_tmdb_id=candidate.tmdb_id)
     return _job_to_out(store.get(job_id))
 
 
 @router.post("/jobs/{job_id}/download", response_model=JobOut, status_code=202, dependencies=[Depends(require_api_key)],
-             responses={**STATE_ERRORS, 502: {**_ERR, "description": "Radarr rejected the request (codes: `radarr_unavailable`, `import_failed`, `download_failed`)"}})
+             responses={**STATE_ERRORS, 422: {**_ERR, "description": "No TMDB match selected (code: `no_tmdb_selected`)"}, 502: {**_ERR, "description": "Radarr rejected the request (codes: `radarr_unavailable`, `import_failed`, `download_failed`)"}})
 def start_download(job_id: str, request: Request) -> JobOut:
     store = request.app.state.job_store
     job = store.get(job_id)
@@ -115,7 +124,12 @@ def start_download(job_id: str, request: Request) -> JobOut:
             status_code=409,
             detail={"error": {"code": "invalid_state", "message": f"Job is in state '{job.state}', not 'awaiting_verification'"}},
         )
-    candidate = next(c for c in job.candidates if c.tmdb_id == job.selected_tmdb_id)
+    candidate = next((c for c in job.candidates if c.tmdb_id == job.selected_tmdb_id), None)
+    if candidate is None:
+        raise HTTPException(
+            status_code=422,
+            detail={"error": {"code": "no_tmdb_selected", "message": "No TMDB match is selected; PATCH the job with a tmdb_id first"}},
+        )
     try:
         radarr_movie_id = importer.add_to_radarr(request.app.state.settings.core_config, candidate, monitored=False)
     except importer.ImporterError as exc:

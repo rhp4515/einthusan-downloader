@@ -443,3 +443,24 @@ class TestDeleteMovie:
         client.delete_movie(42, delete_files=True)
 
         assert mock_req.call_args[1]["params"] == {"deleteFiles": "true"}
+
+
+class TestLookupTmdbId:
+    def test_queries_radarr_with_tmdb_term_and_returns_exact_match(self):
+        client = make_client()
+        resp = MagicMock()
+        resp.json.return_value = [{"tmdbId": 7, "title": "Other"}, {"tmdbId": 123, "title": "Mayan"}]
+        client._get = MagicMock(return_value=resp)
+
+        result = client.lookup_tmdb_id(123)
+
+        client._get.assert_called_once_with("/api/v3/movie/lookup", term="tmdb:123")
+        assert result == {"tmdbId": 123, "title": "Mayan"}
+
+    def test_returns_none_when_radarr_has_no_exact_match(self):
+        client = make_client()
+        resp = MagicMock()
+        resp.json.return_value = [{"tmdbId": 7, "title": "Other"}]
+        client._get = MagicMock(return_value=resp)
+
+        assert client.lookup_tmdb_id(123) is None

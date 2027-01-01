@@ -143,17 +143,88 @@ class TestPatchJob:
         assert resp.status_code == 200
         assert resp.json()["selected_tmdb_id"] == 222
 
-    def test_rejects_tmdb_id_not_in_candidates(self, client, auth_headers, monkeypatch):
+    def test_accepts_tmdb_id_outside_candidates_by_looking_it_up(self, client, auth_headers, monkeypatch):
         job_id = self._job_awaiting_verification(client, auth_headers, monkeypatch)
+        lookup = MagicMock(return_value=_candidate(999999, "Mayan: Chapter 1"))
+        monkeypatch.setattr(importer, "lookup_tmdb_candidate", lookup)
 
         resp = client.patch(f"/api/v1/jobs/{job_id}", json={"tmdb_id": 999999}, headers=auth_headers)
 
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["selected_tmdb_id"] == 999999
+        assert [c["tmdb_id"] for c in body["candidates"]] == [111, 222, 999999]
+        assert lookup.call_args.args[1] == 999999
+
+    def test_known_candidate_does_not_hit_radarr(self, client, auth_headers, monkeypatch):
+        job_id = self._job_awaiting_verification(client, auth_headers, monkeypatch)
+        lookup = MagicMock()
+        monkeypatch.setattr(importer, "lookup_tmdb_candidate", lookup)
+
+        client.patch(f"/api/v1/jobs/{job_id}", json={"tmdb_id": 222}, headers=auth_headers)
+
+        lookup.assert_not_called()
+
+    def test_unknown_tmdb_id_returns_422_tmdb_not_found(self, client, auth_headers, monkeypatch):
+        job_id = self._job_awaiting_verification(client, auth_headers, monkeypatch)
+        monkeypatch.setattr(importer, "lookup_tmdb_candidate",
+                            MagicMock(side_effect=importer.TmdbNotFoundError("TMDB id 1 not found")))
+
+        resp = client.patch(f"/api/v1/jobs/{job_id}", json={"tmdb_id": 1}, headers=auth_headers)
+
         assert resp.status_code == 422
-        assert resp.json()["error"]["code"] == "tmdb_not_in_candidates"
+        assert resp.json()["error"]["code"] == "tmdb_not_found"
+
+    def test_radarr_down_during_lookup_returns_502(self, client, auth_headers, monkeypatch):
+        job_id = self._job_awaiting_verification(client, auth_headers, monkeypatch)
+        monkeypatch.setattr(importer, "lookup_tmdb_candidate",
+                            MagicMock(side_effect=importer.RadarrUnavailableError("down")))
+
+        resp = client.patch(f"/api/v1/jobs/{job_id}", json={"tmdb_id": 1}, headers=auth_headers)
+
+        assert resp.status_code == 502
+        assert resp.json()["error"]["code"] == "radarr_unavailable"
+
+    def test_rejects_non_positive_tmdb_id(self, client, auth_headers, monkeypatch):
+        job_id = self._job_awaiting_verification(client, auth_headers, monkeypatch)
+
+        resp = client.patch(f"/api/v1/jobs/{job_id}", json={"tmdb_id": 0}, headers=auth_headers)
+
+        assert resp.status_code == 422
+
+    def test_job_with_no_candidates_can_be_fixed_by_patch(self, client, auth_headers, monkeypatch):
+        url = "https://einthusan.tv/movie/watch/abc123/"
+        empty = _resolved(url)
+        empty.candidates = []
+        monkeypatch.setattr(importer, "resolve_movie", MagicMock(return_value=empty))
+        monkeypatch.setattr(importer, "lookup_tmdb_candidate", MagicMock(return_value=_candidate(555, "Mayan")))
+        job_id = client.post("/api/v1/movies", json={"url": url}, headers=auth_headers).json()["id"]
+        job = _wait_for_state(client, job_id, auth_headers, "awaiting_verification")
+        assert job["candidates"] == [] and job["selected_tmdb_id"] is None
+
+        resp = client.patch(f"/api/v1/jobs/{job_id}", json={"tmdb_id": 555}, headers=auth_headers)
+
+        assert resp.status_code == 200
+        assert resp.json()["selected_tmdb_id"] == 555
 
     def test_returns_404_for_unknown_job(self, client, auth_headers):
         resp = client.patch("/api/v1/jobs/nonexistent", json={"tmdb_id": 111}, headers=auth_headers)
         assert resp.status_code == 404
+
+
+class TestStartDownloadWithoutSelection:
+    def test_returns_422_when_no_tmdb_id_selected(self, client, auth_headers, monkeypatch):
+        url = "https://einthusan.tv/movie/watch/abc123/"
+        empty = _resolved(url)
+        empty.candidates = []
+        monkeypatch.setattr(importer, "resolve_movie", MagicMock(return_value=empty))
+        job_id = client.post("/api/v1/movies", json={"url": url}, headers=auth_headers).json()["id"]
+        _wait_for_state(client, job_id, auth_headers, "awaiting_verification")
+
+        resp = client.post(f"/api/v1/jobs/{job_id}/download", headers=auth_headers)
+
+        assert resp.status_code == 422
+        assert resp.json()["error"]["code"] == "no_tmdb_selected"
 
 
 class TestStartDownload:

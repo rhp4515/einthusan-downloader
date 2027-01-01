@@ -17,7 +17,7 @@ from pathlib import Path
 import streamlit as st
 from dotenv import load_dotenv
 
-from api_client import EinthusanApiClient, EinthusanApiError
+from api_client import EinthusanApiClient, EinthusanApiError, parse_tmdb_id
 
 ROOT = Path(__file__).parent
 load_dotenv(ROOT / ".env")
@@ -115,20 +115,43 @@ def _page_preview():
         return
     st.title("✅ Confirm the match")
 
-    options = {f"{c.title} ({c.year}) — tmdb:{c.tmdb_id}": c.tmdb_id for c in job.candidates}
-    labels = list(options.keys())
-    default_label = next((label for label, tid in options.items() if tid == job.selected_tmdb_id), labels[0])
-    choice = st.radio("TMDB match", labels, index=labels.index(default_label))
-    chosen_tmdb_id = options[choice]
+    chosen_tmdb_id = None
+    if job.candidates:
+        options = {f"{c.title} ({c.year}) — tmdb:{c.tmdb_id}": c.tmdb_id for c in job.candidates}
+        labels = list(options.keys())
+        default_label = next((label for label, tid in options.items() if tid == job.selected_tmdb_id), labels[0])
+        choice = st.radio("TMDB match", labels, index=labels.index(default_label))
+        chosen_tmdb_id = options[choice]
 
-    for c in job.candidates:
-        if c.tmdb_id == chosen_tmdb_id:
-            if c.poster_url:
-                st.image(c.poster_url, width=200)
-            st.markdown(f"[View on TMDB]({c.tmdb_url})")
+        for c in job.candidates:
+            if c.tmdb_id == chosen_tmdb_id:
+                if c.poster_url:
+                    st.image(c.poster_url, width=200)
+                st.markdown(f"[View on TMDB]({c.tmdb_url})")
+    else:
+        st.warning("No TMDB match was found automatically. Enter the TMDB id below to continue.")
+
+    with st.form("tmdb_override_form", clear_on_submit=True):
+        raw = st.text_input(
+            "Use a different TMDB id",
+            placeholder="1234567 or https://www.themoviedb.org/movie/1234567",
+            help="Find the movie on themoviedb.org and paste its id or page URL.",
+        )
+        override = st.form_submit_button("Use this id")
+    if override:
+        tmdb_id = parse_tmdb_id(raw)
+        if tmdb_id is None:
+            st.error("Couldn't read a TMDB movie id from that. Use a number or a themoviedb.org/movie/… URL.")
+        else:
+            try:
+                _client().patch_job(job.id, tmdb_id)
+            except EinthusanApiError as exc:
+                st.error(f"{exc.code}: {exc.message}")
+            else:
+                st.rerun()
 
     col1, col2 = st.columns(2)
-    if col1.button("Confirm and download", type="primary"):
+    if col1.button("Confirm and download", type="primary", disabled=chosen_tmdb_id is None):
         try:
             if chosen_tmdb_id != job.selected_tmdb_id:
                 _client().patch_job(job.id, chosen_tmdb_id)
